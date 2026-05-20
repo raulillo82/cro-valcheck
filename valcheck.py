@@ -1,14 +1,32 @@
 import json, os, subprocess, hashlib, base64, datetime
 import urllib.request
 
+OLD_VP = {
+    'Crypto Lion': 40_156_300,
+    'Forbole': 15_647_419,
+    'polkachu.com': 6_648_160,
+    'SiriusNodes': 6_397_426,
+    'Forza': 4_605_568,
+    'DexPad': 4_495_346,
+    'ByteBoosters': 4_341_960,
+    'Satay Stakers': 4_075_545,
+    'KcalbApp': 2_937_767,
+    'Raul-node': 1_686_863,
+}
+TRACKED = set(OLD_VP.keys())
+
+def moniker_key(moniker):
+    for k in TRACKED:
+        if k.lower() in moniker.lower():
+            return k
+    return None
+
 r = subprocess.run(['chain-maind','query','staking','validators','--home',os.path.expanduser('~/.chain-maind'),'--page-limit','400','--output','json'], capture_output=True, text=True)
 vals = json.loads(r.stdout)['validators']
 bonded = sorted([v for v in vals if v['status']=='BOND_STATUS_BONDED'], key=lambda v: int(v['tokens']), reverse=True)
+bonded_set = {v['operator_address'] for v in bonded}
 
 my_op = 'crocncl1wk3lygurp3tfv5yyguy078l374t6gzmz0mgpw9'
-eligible = sorted([v for v in vals if not v.get('jailed', False)], key=lambda v: int(v['tokens']), reverse=True)
-my_rank = next((i+1 for i,v in enumerate(eligible) if v['operator_address']==my_op), None)
-my_val  = next((v for v in eligible if v['operator_address']==my_op), None)
 
 r2 = subprocess.run(['chain-maind','query','slashing','signing-infos','--home',os.path.expanduser('~/.chain-maind'),'--page-limit','400','--output','json'], capture_output=True, text=True)
 infos = json.loads(r2.stdout)['info']
@@ -45,48 +63,88 @@ def bech32_encode(hrp, data):
 def pk_to_cons(pk_b64):
     return bech32_encode('crocnclcons', hashlib.sha256(base64.b64decode(pk_b64)).digest()[:20])
 
-def row(rank, v, is_me=False):
-    moniker = v.get('description',{}).get('moniker','?')[:31]
-    vp = int(v['tokens']) // 100_000_000
+all_sorted = sorted(vals, key=lambda v: int(v['tokens']), reverse=True)
+rank_map = {}
+for i, v in enumerate(bonded):
+    rank_map[v['operator_address']] = i+1
+
+print('block: {} | signing: {} | absent: {}'.format(height, len(signed_hex), 100-len(signed_hex)))
+print()
+print('{:<4} {:<32} {:>12} {:>12} {:>7} {:>7}  {}'.format(
+    'Rnk','Moniker','Old VP','New VP','Missed','Signing','Status'))
+print('-'*100)
+print('-- Previously NOT SIGNING (jailed ~18:44 CEST) --')
+print('-'*100)
+
+prev_jailed = ['Crypto Lion','Forbole','polkachu.com','SiriusNodes','Forza','DexPad','ByteBoosters','Satay Stakers']
+
+for v in vals:
+    moniker = v.get('description',{}).get('moniker','?')
+    mk = moniker_key(moniker)
+    if mk not in prev_jailed:
+        continue
     pk = v.get('consensus_pubkey',{})
     pk_val = pk.get('key') or pk.get('value','')
     try:
         h = pk_to_hex(pk_val); cons = pk_to_cons(pk_val)
     except:
         h = '?'; cons = '?'
-    signing = 'YES' if h in signed_hex else ('N/A' if v['status'] != 'BOND_STATUS_BONDED' else 'NO')
     inf = info_map.get(cons, {})
     missed = int(inf.get('missed_blocks_counter', 0))
-    if signing == 'NO':
-        blocks_left = max(0, 6000 - missed)
-        upgrade_time = datetime.datetime(2026,5,20,7,10,58)
-        jail_cest = upgrade_time + datetime.timedelta(seconds=(missed+blocks_left)*5.7386) + datetime.timedelta(hours=2)
-        status = 'NOT SIGNING -> jail ~' + jail_cest.strftime('%H:%M CEST')
-    elif is_me:
-        status = '<-- YOU (UNBONDING)'
-    elif v['status'] != 'BOND_STATUS_BONDED':
-        status = v['status'].replace('BOND_STATUS_','')
+    jailed = v.get('jailed', False)
+    in_active = v['operator_address'] in bonded_set
+    cur_rank = rank_map.get(v['operator_address'], '-')
+    if in_active:
+        signing = 'YES' if h in signed_hex else 'NO'
+        status = 'active'
+    elif jailed:
+        signing = 'N/A'
+        status = 'JAILED'
     else:
-        status = 'ok'
-    print('{:>3} {:<32} {:>10,} {:>7} {:>7}  {}'.format(rank, moniker, vp, missed, signing, status))
+        signing = 'N/A'
+        status = v['status'].replace('BOND_STATUS_','')
+    new_vp = int(v['tokens']) // 100_000_000
+    old_vp = OLD_VP.get(mk, 0)
+    diff = new_vp - old_vp
+    diff_str = ('+' if diff >= 0 else '') + '{:,}'.format(diff)
+    print('{:<4} {:<32} {:>12,} {:>12,} {:>7} {:>7}  {}  ({})'.format(
+        cur_rank, moniker[:31], old_vp, new_vp, missed, signing, status, diff_str))
 
-window = 12000
-upgrade_time = datetime.datetime(2026,5,20,7,10,58)
+print('-'*100)
+print('-- Reference: #100 and YOU --')
+print('-'*100)
 
-print('block: {} | signing: {} | absent: {}'.format(height, len(signed_hex), 100-len(signed_hex)))
-print()
-print('{:>3} {:<32} {:>10} {:>7} {:>7}  {}'.format('#','Moniker','VP (CRO)','Missed','Signing','Status / ETA'))
-print('-'*90)
-for i, v in enumerate(bonded):
+for v in vals:
+    moniker = v.get('description',{}).get('moniker','?')
+    mk = moniker_key(moniker)
+    is_me = v['operator_address'] == my_op
+    if mk not in ('KcalbApp',) and not is_me:
+        continue
     pk = v.get('consensus_pubkey',{})
     pk_val = pk.get('key') or pk.get('value','')
-    try: h = pk_to_hex(pk_val)
-    except: h = '?'
-    signing = 'YES' if h in signed_hex else 'NO'
-    if signing == 'NO':
-        row(i+1, v)
-print('-'*90)
-row(100, bonded[99])
-print('-'*90)
-if my_val:
-    row(my_rank, my_val, is_me=True)
+    try:
+        h = pk_to_hex(pk_val); cons = pk_to_cons(pk_val)
+    except:
+        h = '?'; cons = '?'
+    inf = info_map.get(cons, {})
+    missed = int(inf.get('missed_blocks_counter', 0))
+    jailed = v.get('jailed', False)
+    in_active = v['operator_address'] in bonded_set
+    cur_rank = rank_map.get(v['operator_address'], '-')
+    if in_active:
+        signing = 'YES' if h in signed_hex else 'NO'
+        status = 'active'
+    elif jailed:
+        signing = 'N/A'
+        status = 'JAILED'
+    else:
+        signing = 'N/A'
+        status = v['status'].replace('BOND_STATUS_','')
+    new_vp = int(v['tokens']) // 100_000_000
+    old_vp = OLD_VP.get(mk, OLD_VP.get('Raul-node', 0)) if is_me else OLD_VP.get(mk, 0)
+    diff = new_vp - old_vp
+    diff_str = ('+' if diff >= 0 else '') + '{:,}'.format(diff)
+    label = '<-- YOU' if is_me else ''
+    print('{:<4} {:<32} {:>12,} {:>12,} {:>7} {:>7}  {}  ({})  {}'.format(
+        cur_rank, moniker[:31], old_vp, new_vp, missed, signing, status, diff_str, label))
+
