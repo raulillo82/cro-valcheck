@@ -1,6 +1,8 @@
 import json, os, subprocess, hashlib, base64, datetime
 import urllib.request
 
+CHAIN_HOME = os.path.expanduser('~/.chain-maind')
+
 OLD_VP = {
     'Crypto Lion':  40_156_300,
     'Forbole':      15_647_419,
@@ -23,7 +25,7 @@ def moniker_key(moniker):
     return None
 
 # --- Chain queries ---
-r = subprocess.run(['chain-maind','query','staking','validators','--home',os.path.expanduser('~/.chain-maind'),
+r = subprocess.run(['chain-maind','query','staking','validators','--home',CHAIN_HOME,
     '--page-limit','400','--output','json'], capture_output=True, text=True)
 vals = json.loads(r.stdout)['validators']
 
@@ -32,7 +34,7 @@ bonded    = sorted([v for v in vals if v['status']=='BOND_STATUS_BONDED'],
 rank_map  = {v['operator_address']: i+1 for i,v in enumerate(bonded)}
 bonded_set = {v['operator_address'] for v in bonded}
 
-r2 = subprocess.run(['chain-maind','query','slashing','signing-infos','--home',os.path.expanduser('~/.chain-maind'),
+r2 = subprocess.run(['chain-maind','query','slashing','signing-infos','--home',CHAIN_HOME,
     '--page-limit','400','--output','json'], capture_output=True, text=True)
 info_map = {inf['address']: inf for inf in json.loads(r2.stdout)['info']}
 
