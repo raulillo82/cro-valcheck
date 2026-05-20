@@ -1,11 +1,11 @@
 import json, os, subprocess, hashlib, base64
 
-result = subprocess.run(['chain-maind','query','staking','validators','--home',os.path.expanduser('~/.chain-maind'),'--page-limit','200','--output','json'], capture_output=True, text=True)
-vals = json.loads(result.stdout)['validators']
+r = subprocess.run(['chain-maind','query','staking','validators','--home',os.path.expanduser('~/.chain-maind'),'--page-limit','400','--output','json'], capture_output=True, text=True)
+vals = json.loads(r.stdout)['validators']
 bonded = sorted([v for v in vals if v['status']=='BOND_STATUS_BONDED'], key=lambda v: int(v['tokens']), reverse=True)
 
-result2 = subprocess.run(['chain-maind','query','slashing','signing-infos','--home',os.path.expanduser('~/.chain-maind'),'--page-limit','200','--output','json'], capture_output=True, text=True)
-infos = json.loads(result2.stdout)['info']
+r2 = subprocess.run(['chain-maind','query','slashing','signing-infos','--home',os.path.expanduser('~/.chain-maind'),'--page-limit','400','--output','json'], capture_output=True, text=True)
+infos = json.loads(r2.stdout)['info']
 info_map = {inf['address']: inf for inf in infos}
 
 def pubkey_to_cons_addr(pubkey_b64):
@@ -14,54 +14,61 @@ def pubkey_to_cons_addr(pubkey_b64):
 
 def bech32_encode(hrp, data):
     CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'
-    def bech32_polymod(values):
+    def polymod(values):
         GEN = [0x3b6a57b2,0x26508e6d,0x1ea119fa,0x3d4233dd,0x2a1462b3]
         chk = 1
         for v in values:
-            b = (chk >> 25)
-            chk = (chk & 0x1ffffff) << 5 ^ v
-            for i in range(5):
-                chk ^= GEN[i] if ((b>>i)&1) else 0
+            b = (chk >> 25); chk = (chk & 0x1ffffff) << 5 ^ v
+            for i in range(5): chk ^= GEN[i] if ((b>>i)&1) else 0
         return chk
-    def convertbits(data, frombits, tobits, pad=True):
-        acc=0; bits=0; ret=[]; maxv=(1<<tobits)-1
+    def cvtbits(data, fb, tb, pad=True):
+        acc=0; bits=0; ret=[]; maxv=(1<<tb)-1
         for value in data:
-            acc=((acc<<frombits)|value)&0xffffffff; bits+=frombits
-            while bits>=tobits:
-                bits-=tobits; ret.append((acc>>bits)&maxv)
-        if pad and bits: ret.append((acc<<(tobits-bits))&maxv)
+            acc=((acc<<fb)|value)&0xffffffff; bits+=fb
+            while bits>=tb:
+                bits-=tb; ret.append((acc>>bits)&maxv)
+        if pad and bits: ret.append((acc<<(tb-bits))&maxv)
         return ret
-    data5 = convertbits(data, 8, 5)
-    combined = [ord(c)-97 for c in hrp] + [0] + data5
-    chk = bech32_polymod(combined + [0,0,0,0,0,0]) ^ 1
-    return hrp + '1' + ''.join(CHARSET[d] for d in data5) + ''.join(CHARSET[(chk>>(5*(5-i)))&31] for i in range(6))
+    d5 = cvtbits(data, 8, 5)
+    combined = [ord(c)-97 for c in hrp] + [0] + d5
+    chk = polymod(combined + [0,0,0,0,0,0]) ^ 1
+    return hrp + '1' + ''.join(CHARSET[d] for d in d5) + ''.join(CHARSET[(chk>>(5*(5-i)))&31] for i in range(6))
 
 window = 12000
-min_signed = 6000
+threshold = 6000
+upgrade_block = 29782800
+blocks_per_sec = 5.7386
+import datetime
+upgrade_time = datetime.datetime(2026,5,20,7,10,58)
 
-print('{:>3} {:<35} {:>8} {:>7} {:>8} {}'.format('#', 'Moniker', 'Tokens(M)', 'Missed', '% missed', 'Risk'))
-print('-'*80)
+print('{:>3} {:<32} {:>7} {:>8} {}'.format('#','Moniker','Missed','% window','Risk'))
+print('-'*75)
+at_risk = []
 for i, v in enumerate(bonded):
-    moniker = v.get('description',{}).get('moniker','?')[:34]
-    tokens_m = int(v['tokens'])//1_000_000_000_000
+    moniker = v.get('description',{}).get('moniker','?')[:31]
     pk = v.get('consensus_pubkey',{})
     pk_val = pk.get('key') or pk.get('value','')
     try:
-        addr_bytes = pubkey_to_cons_addr(pk_val)
-        cons_addr = bech32_encode('crocnclcons', addr_bytes)
-    except Exception as e:
+        cons_addr = bech32_encode('crocnclcons', pubkey_to_cons_addr(pk_val))
+    except:
         cons_addr = '?'
     inf = info_map.get(cons_addr, {})
     missed = int(inf.get('missed_blocks_counter', 0))
     pct = missed / window * 100
-    if missed >= min_signed:
-        risk = 'JAILED'
+    blocks_to_jail = max(0, threshold - missed)
+    secs = blocks_to_jail * blocks_per_sec
+    jail_time = upgrade_time + datetime.timedelta(seconds=(missed + blocks_to_jail) * blocks_per_sec)
+    jail_cest = jail_time + datetime.timedelta(hours=2)
+    if missed == 0:
+        risk = 'ok'
+        eta = ''
+    elif missed >= threshold:
+        risk = 'JAILED NOW'
+        eta = ''
     elif missed > 3000:
         risk = 'HIGH RISK'
-    elif missed > 1000:
-        risk = 'AT RISK'
-    elif missed > 300:
-        risk = 'WATCH'
-    else:
-        risk = 'ok'
-    print('{:>3} {:<35} {:>8} {:>7} {:>7.1f}% {}'.format(i+1, moniker, tokens_m, missed, pct, risk))
+        eta = 'jail ~' + jail_cest.strftime('%H:%M CEST')
+    elif missed > 0:
+        risk = 'MISSING'
+        eta = 'jail ~' + jail_cest.strftime('%H:%M CEST')
+    print('{:>3} {:<32} {:>7} {:>7.1f}%  {} {}'.format(i+1, moniker, missed, pct, risk, eta))
